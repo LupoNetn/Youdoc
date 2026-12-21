@@ -1,318 +1,171 @@
-# Welcome to your Rork app
+# Youdoc
 
-## Project info
+A cross-platform health-management mobile app — medications, health records, medical history, emergency contacts, health tracking, articles and a symptom-checker flow — built with Expo / React Native and TypeScript.
 
-This is a native cross-platform mobile app created with [Rork](https://rork.com)
+> **Status:** work in progress, originally created with [Rork](https://rork.com) (see `app.json`). This is a personal/learning project, not a medical device and not a substitute for professional medical advice. Screens that mention HIPAA/privacy are in-app copy; no compliance certification is claimed or verified here.
 
-**Platform**: Native iOS & Android app, exportable to web
-**Framework**: Expo Router + React Native
+## Overview
 
-## How can I edit this code?
+Youdoc (also referred to as “Carepoint” in some in-repo docs and screens) puts a user's day-to-day health information in one phone app: what medication to take today, their records and history, who to contact in an emergency, and educational content to read. The repository contains a large Expo Router app, a REST API client for an external backend, and — in parallel — an in-repo Hono + tRPC + Supabase backend. Being explicit about which path is actually wired up matters, so that split is documented under [Architecture](#architecture) and [Limitations](#limitations--roadmap).
 
-There are several ways of editing your native mobile application.
+## Features (verified in code)
 
-### **Use Rork**
+- **Onboarding & auth flows** — welcome/onboarding screens, sign-up, sign-in, forgot/reset/change password, email-OTP verification and Google auth request handling (`app/`, `components/auth/`, `contexts/AuthContext.tsx`, `lib/api/auth.ts`).
+- **Dashboard** — greeting, health-tracker summary (heart rate, steps, sleep, calories), today's medications and shortcuts (`components/DashboardScreen.tsx`).
+- **Medications** — list, add/edit medication, mark taken, today's schedule and calendar data via the API client (`components/MyMedicationScreen.tsx`, `components/AddMedicationScreen.tsx`, `contexts/MedicationContext.tsx`, `lib/api/medication.ts`).
+- **Health records & medical history** — records list, plus conditions, surgeries and allergies (`components/HealthRecordsScreen.tsx`, `components/MedicalHistoryScreen.tsx`, `lib/api/health-records.ts`, `lib/api/medical-history.ts`).
+- **Emergency contacts** — CRUD, primary-contact and stats endpoints in the client (`components/EmergencyContactsScreen.tsx`, `lib/api/emergency-contacts.ts`).
+- **Health tracking & devices** — health data, goals, insights and connected-device state through the API (`contexts/HealthTrackerContext.tsx`, `lib/api/health-tracking.ts`, `components/ConnectedDevicesScreen.tsx`). Platform sync itself is still stubbed — see Limitations.
+- **Notifications** — notification list/preferences and device-token registration in the client (`components/NotificationsScreen.tsx`, `lib/api/notifications.ts`).
+- **Symptom checker** — a multi-step symptom-assessment UI with results/recommendations screens (`components/SymptomCheckerScreen.tsx`). This is an in-app flow, not a verified diagnostic engine.
+- **Health articles & glossary** — bundled article content in `constants/articles.ts`, a glossary in `constants/glossary.ts`, and article API calls in `lib/api/articles.ts`.
+- **Profile, settings & account screens** — profile editing, settings, subscription, privacy/terms, data-download and connected-devices screens (`app/profile.tsx`, `app/settings.tsx`, and related routes).
+- **Medical grocery & see-a-doctor screens** — cart-style grocery UI (`components/MedicalGroceryScreen.tsx`) and consultation option cards (`components/SeeDoctorScreen.tsx`); the latter's cards currently have no press handlers.
+- **Theming** — light/dark theme contexts and a bundled Readex Pro font (`contexts/ThemeContext.tsx`, `assets/fonts/`).
 
-Simply visit [rork.com](https://rork.com) and prompt to build your app with AI.
+## Architecture
 
-Changes made via Rork will be committed automatically to this GitHub repo.
+The app that actually runs is the Expo client. Screens read/write through React Context providers (wired in `app/_layout.tsx`), which use TanStack React Query on top of the typed REST client in `lib/api/`. Tokens and the cached user are kept in AsyncStorage, and the client refreshes the access token on expiry (`lib/api/client.ts`). The REST backend it talks to (documented in [`docs/`](docs/README.md) as Django + Django REST Framework + JWT) is **not** in this repository — only its API docs and some compiled `__pycache__` artefacts are.
 
-Whenever you make a change in your local code editor and push it to GitHub, it will be also reflected in Rork.
+Separately, `backend/` contains a Hono server exposing tRPC procedures (`profile`, `medications`, `healthRecords`, `emergencyContacts`, `medicalHistory`) backed by Supabase, with a Postgres schema and Row Level Security policies in `backend/database/schema.sql` (profiles, medications, health_records, medical_conditions, surgeries, allergies, emergency_contacts, health_tracker_data, connected_devices, appointments, symptom_logs, user_preferences, audit_logs). A tRPC client exists in `lib/trpc.ts`, but no screen currently calls it — treat this as an alternative/parallel backend, not the live data path.
 
-### **Use your preferred code editor**
+```mermaid
+flowchart TD
+    subgraph Client["Expo / React Native app"]
+        Routes["app/ — Expo Router routes"]
+        Screens["components/ — screens and UI"]
+        Ctx["contexts/ — Auth, Medication, HealthTracker, Records, History, Contacts, Notifications, Theme"]
+        RQ["TanStack React Query"]
+        Api["lib/api/ — typed REST client, token refresh, AsyncStorage tokens"]
+        Local["constants/ — bundled articles and glossary"]
+        Routes --> Screens --> Ctx --> RQ --> Api
+        Screens --> Local
+    end
+    Api -->|"HTTPS + Bearer JWT"| Django["External REST backend - Django/DRF per docs/, not in this repo"]
 
-If you want to work locally using your own code editor, you can clone this repo and push changes. Pushed changes will also be reflected in Rork.
+    subgraph Alt["In-repo alternative backend - not wired to screens"]
+        Hono["backend/hono.ts — Hono + CORS"]
+        TRPC["backend/trpc/ — protected procedures"]
+        Supa["Supabase Postgres + Auth - schema.sql with RLS"]
+        Hono --> TRPC --> Supa
+    end
+    Client -.->|"lib/trpc.ts client exists, unused by screens"| Hono
+```
 
-If you are new to coding and unsure which editor to use, we recommend Cursor. If you're familiar with terminals, try Claude Code.
+### Request flow (wired path)
 
-The only requirement is having Node.js & Bun installed - [install Node.js with nvm](https://github.com/nvm-sh/nvm) and [install Bun](https://bun.sh/docs/installation)
+```mermaid
+sequenceDiagram
+    participant S as Screen
+    participant C as Context provider
+    participant Q as React Query
+    participant A as lib/api client
+    participant B as External REST API
+    S->>C: e.g. useMedication()
+    C->>Q: useQuery, enabled only when authenticated + token present
+    Q->>A: medicationService.getMedications()
+    A->>B: GET /medications/ with Bearer token
+    B-->>A: JSON
+    A-->>Q: typed result, refresh + retry on token expiry
+    Q-->>S: cached data, invalidated after mutations
+```
 
-Follow these steps:
+## Tech stack
+
+| Area | Technology (from `package.json`) |
+| --- | --- |
+| App | Expo 53, React Native 0.79, React 19, Expo Router 5, TypeScript |
+| Data fetching | TanStack React Query 5, `@nkzw/create-context-hook`, Zustand (installed) |
+| Storage | `@react-native-async-storage/async-storage` |
+| REST client | `fetch`-based client in `lib/api/` with JWT refresh |
+| Alternative backend | Hono 4, tRPC 11, Supabase JS, Zod, SuperJSON |
+| UI | Lucide React Native, Expo vector icons, NativeWind (installed), Readex Pro font |
+| Tooling | Bun (lockfile `bun.lock`), ESLint via `expo lint` |
+
+## Project structure
+
+```text
+app/                  Expo Router routes (tabs, auth, dashboard, records, …)
+components/           Screen components, auth/onboarding flows, ui/ primitives
+contexts/             Context providers wired in app/_layout.tsx
+lib/api/              Typed REST client + per-domain services
+lib/health/           Apple Health / Google Fit service stubs (TODO)
+lib/supabase.ts       Supabase client (alternative path)
+lib/trpc.ts           tRPC client (alternative path, unused by screens)
+backend/              Hono + tRPC server, Supabase schema & types
+constants/            Bundled articles, glossary, colours, fonts
+docs/                 External Django API documentation
+assets/               Images and fonts
+app.json              Expo configuration
+```
+
+Note: there are also stray artefacts in the repo (a nested `Users/thomas/Desktop/Youdoc/` folder and `__pycache__` directories) that are not part of the app structure.
+
+## Getting started
+
+Prerequisites: Node.js and [Bun](https://bun.sh/docs/installation) (per the original Rork template), plus Expo Go / the Rork app on a device, or an iOS/Android simulator.
 
 ```bash
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
-
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-bun i
-
-# Step 4: Start the instant web preview of your Rork app in your browser, with auto-reloading of your changes
-bun run start-web
-
-# Step 5: Start iOS preview
-# Option A (recommended):
-bun run start  # then press "i" in the terminal to open iOS Simulator
-# Option B (if supported by your environment):
-bun run start -- --ios
+bun i              # install dependencies
+bun run start      # start via Rork/Expo, then scan the QR code or press i / a
+bun run start-web  # web preview
+bun run lint       # expo lint
 ```
 
-### **Edit a file directly in GitHub**
+These are the real scripts from `package.json` (`start`, `start-tunnel`, `start-web`, `start-web-dev`, `lint`); the start scripts invoke `bunx rork start` with this project's Rork id.
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+The wired REST features need a reachable backend: set `EXPO_PUBLIC_API_BASE_URL` to your API origin (see below). Without it, the client falls back to a hard-coded default URL in `lib/api/client.ts`, which may not be running.
 
-## What technologies are used for this project?
+### Environment variables
 
-This project is built with the most popular native mobile cross-platform technical stack:
+Names only — copy `.env.example` to `.env` and fill in your own values. Never commit a real `.env`.
 
-- **React Native** - Cross-platform native mobile development framework created by Meta and used for Instagram, Airbnb, and lots of top apps in the App Store
-- **Expo** - Extension of React Native + platform used by Discord, Shopify, Coinbase, Telsa, Starlink, Eightsleep, and more
-- **Expo Router** - File-based routing system for React Native with support for web, server functions and SSR
-- **TypeScript** - Type-safe JavaScript
-- **React Query** - Server state management
-- **Lucide React Native** - Beautiful icons
+| Variable | Used by |
+| --- | --- |
+| `EXPO_PUBLIC_API_BASE_URL` | REST client base URL (`lib/api/client.ts`) |
+| `EXPO_PUBLIC_GOOGLE_CLIENT_ID` | Google auth flow |
+| `EXPO_PUBLIC_SUPABASE_URL` | Supabase client / server (alternative backend) |
+| `EXPO_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key (alternative backend) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-side only, for `backend/lib/supabase-server.ts` |
+| `EXPO_PUBLIC_RORK_API_BASE_URL` | Base URL for the tRPC client (`lib/trpc.ts`) |
 
-## How can I test my app?
+> ⚠️ A `.env` file is currently tracked in this repository. If it contains real keys, rotate them and remove the file from git history — a README change alone does not fix that.
 
-### **On your phone (Recommended)**
+## API surface (client-verified)
 
-1. **iOS**: Download the [Rork app from the App Store](https://apps.apple.com/app/rork) or [Expo Go](https://apps.apple.com/app/expo-go/id982107779)
-2. **Android**: Download the [Expo Go app from Google Play](https://play.google.com/store/apps/details?id=host.exp.exponent)
-3. Run `bun run start` and scan the QR code from your development server
+The REST client in `lib/api/` calls, among others:
 
-### **In your browser**
+- Auth: `POST /auth/register/`, `/auth/login/`, `/auth/verify-otp/`, `/auth/token/refresh/`, `/auth/password-reset-request/`, `/auth/google/`, profile and change-password endpoints.
+- Medications: `/medications/`, `/medications/today/`, `/medications/calendar/`, `/medications/taken/`.
+- Health records: `/health-records/`; medical history: `/medical-history/conditions/`, `/surgeries/`, `/allergies/`.
+- Emergency contacts: `/emergency-contacts/` (+ `primary/`, `set-primary/`, `stats/`, `bulk-delete/`).
+- Health tracking: `/health-tracking/data/`, `/devices/`, `/goals/`, `/insights/`, `/trends/`, `/sync-history/`.
+- Notifications and articles: `/notifications/…`, `/articles/…` (featured, search, categories, bookmarked).
 
-Run `bun start-web` to test in a web browser. Note: The browser preview is great for quick testing, but some native features may not be available.
+Full request/response shapes are documented in [`docs/`](docs/README.md). The tRPC alternative exposes `profile.get/update`, `medications.getAll/add/update/delete`, `healthRecords.getAll/add`, `emergencyContacts.*` and `medicalHistory.*` as protected procedures (`backend/trpc/app-router.ts`).
 
-### **iOS Simulator / Android Emulator**
+## Testing
 
-You can test Rork apps in Expo Go or Rork iOS app. You don't need XCode or Android Studio for most features.
+There is no test suite in this repository (no test script in `package.json` and no test files). `bun run lint` is the only automated check configured.
 
-**When do you need Custom Development Builds?**
+## Design decisions & trade-offs
 
-- Native authentication (Face ID, Touch ID, Apple Sign In)
-- In-app purchases and subscriptions
-- Push notifications
-- Custom native modules
+- **Context + React Query per domain** — each feature (medications, records, history…) owns a provider that gates queries on auth state and token presence, and invalidates caches after mutations. Simple to follow, at the cost of many nested providers in `app/_layout.tsx`.
+- **Two backend paths** — a REST/Django API the app actually uses, and a type-safe Hono/tRPC/Supabase stack in-repo. Keeping both documents the exploration, but it doubles the surface to maintain and can confuse contributors about the source of truth.
+- **Bundled content** — articles and glossary ship in `constants/`, so reading works offline; the trade-off is content updates require an app release (an articles API client also exists).
+- **AsyncStorage for tokens** — convenient and cross-platform, but less secure than platform keychain/keystore storage for health-app credentials.
 
-Learn more: [Expo Custom Development Builds Guide](https://docs.expo.dev/develop/development-builds/introduction/)
+## Limitations / roadmap
 
-If you have XCode (iOS) or Android Studio installed:
+- The Django backend source is not in this repo, so the wired features cannot be run end-to-end from this clone alone.
+- The Hono/tRPC/Supabase backend is not connected to any screen yet; pick one backend and remove or finish the other.
+- Apple Health / Google Fit sync (`lib/health/`) is TODO stubs; connected-device data depends on the REST API.
+- “See a Doctor” cards and parts of the grocery/subscription flows are UI without completed actions/payments.
+- Symptom-checker results are an in-app flow, not a validated medical assessment.
+- No automated tests; a tracked `.env`, stray `__pycache__`/nested folders, and verbose token logging in `lib/api/client.ts` / `lib/supabase.ts` should be cleaned up before any real-user use.
 
-```bash
-# iOS Simulator
-bun run start -- --ios
+## Further reading
 
-# Android Emulator
-bun run start -- --android
-```
-
-## How can I deploy this project?
-
-### **Publish to App Store (iOS)**
-
-1. **Install EAS CLI**:
-
-   ```bash
-   bun i -g @expo/eas-cli
-   ```
-
-2. **Configure your project**:
-
-   ```bash
-   eas build:configure
-   ```
-
-3. **Build for iOS**:
-
-   ```bash
-   eas build --platform ios
-   ```
-
-4. **Submit to App Store**:
-   ```bash
-   eas submit --platform ios
-   ```
-
-For detailed instructions, visit [Expo's App Store deployment guide](https://docs.expo.dev/submit/ios/).
-
-### **Publish to Google Play (Android)**
-
-1. **Build for Android**:
-
-   ```bash
-   eas build --platform android
-   ```
-
-2. **Submit to Google Play**:
-   ```bash
-   eas submit --platform android
-   ```
-
-For detailed instructions, visit [Expo's Google Play deployment guide](https://docs.expo.dev/submit/android/).
-
-### **Publish as a Website**
-
-Your React Native app can also run on the web:
-
-1. **Build for web**:
-
-   ```bash
-   eas build --platform web
-   ```
-
-2. **Deploy with EAS Hosting**:
-   ```bash
-   eas hosting:configure
-   eas hosting:deploy
-   ```
-
-Alternative web deployment options:
-
-- **Vercel**: Deploy directly from your GitHub repository
-- **Netlify**: Connect your GitHub repo to Netlify for automatic deployments
-
-## App Features
-
-This template includes:
-
-- **Cross-platform compatibility** - Works on iOS, Android, and Web
-- **File-based routing** with Expo Router
-- **Tab navigation** with customizable tabs
-- **Modal screens** for overlays and dialogs
-- **TypeScript support** for better development experience
-- **Async storage** for local data persistence
-- **Vector icons** with Lucide React Native
-
-## Project Structure
-
-```
-├── app/                    # App screens (Expo Router)
-│   ├── (tabs)/            # Tab navigation screens
-│   │   ├── _layout.tsx    # Tab layout configuration
-│   │   └── index.tsx      # Home tab screen
-│   ├── _layout.tsx        # Root layout
-│   ├── modal.tsx          # Modal screen example
-│   └── +not-found.tsx     # 404 screen
-├── assets/                # Static assets
-│   └── images/           # App icons and images
-├── constants/            # App constants and configuration
-├── app.json             # Expo configuration
-├── package.json         # Dependencies and scripts
-└── tsconfig.json        # TypeScript configuration
-```
-
-## Custom Development Builds
-
-For advanced native features, you'll need to create a Custom Development Build instead of using Expo Go.
-
-### **When do you need a Custom Development Build?**
-
-- **Native Authentication**: Face ID, Touch ID, Apple Sign In, Google Sign In
-- **In-App Purchases**: App Store and Google Play subscriptions
-- **Advanced Native Features**: Third-party SDKs, platform-specifc features (e.g. Widgets on iOS)
-- **Background Processing**: Background tasks, location tracking
-
-### **Creating a Custom Development Build**
-
-```bash
-# Install EAS CLI
-bun i -g @expo/eas-cli
-
-# Configure your project for development builds
-eas build:configure
-
-# Create a development build for your device
-eas build --profile development --platform ios
-eas build --profile development --platform android
-
-# Install the development build on your device and start developing
-bun start --dev-client
-```
-
-**Learn more:**
-
-- [Development Builds Introduction](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Creating Development Builds](https://docs.expo.dev/develop/development-builds/create-a-build/)
-- [Installing Development Builds](https://docs.expo.dev/develop/development-builds/installation/)
-
-## Advanced Features
-
-### **Add a Database**
-
-Integrate with backend services:
-
-- **Supabase** - PostgreSQL database with real-time features
-- **Firebase** - Google's mobile development platform
-- **Custom API** - Connect to your own backend
-
-### **Add Authentication**
-
-Implement user authentication:
-
-**Basic Authentication (works in Expo Go):**
-
-- **Expo AuthSession** - OAuth providers (Google, Facebook, Apple) - [Guide](https://docs.expo.dev/guides/authentication/)
-- **Supabase Auth** - Email/password and social login - [Integration Guide](https://supabase.com/docs/guides/getting-started/tutorials/with-expo-react-native)
-- **Firebase Auth** - Comprehensive authentication solution - [Setup Guide](https://docs.expo.dev/guides/using-firebase/)
-
-**Native Authentication (requires Custom Development Build):**
-
-- **Apple Sign In** - Native Apple authentication - [Implementation Guide](https://docs.expo.dev/versions/latest/sdk/apple-authentication/)
-- **Google Sign In** - Native Google authentication - [Setup Guide](https://docs.expo.dev/guides/google-authentication/)
-
-### **Add Push Notifications**
-
-Send notifications to your users:
-
-- **Expo Notifications** - Cross-platform push notifications
-- **Firebase Cloud Messaging** - Advanced notification features
-
-### **Add Payments**
-
-Monetize your app:
-
-**Web & Credit Card Payments (works in Expo Go):**
-
-- **Stripe** - Credit card payments and subscriptions - [Expo + Stripe Guide](https://docs.expo.dev/guides/using-stripe/)
-- **PayPal** - PayPal payments integration - [Setup Guide](https://developer.paypal.com/docs/checkout/mobile/react-native/)
-
-**Native In-App Purchases (requires Custom Development Build):**
-
-- **RevenueCat** - Cross-platform in-app purchases and subscriptions - [Expo Integration Guide](https://www.revenuecat.com/docs/expo)
-- **Expo In-App Purchases** - Direct App Store/Google Play integration - [Implementation Guide](https://docs.expo.dev/versions/latest/sdk/in-app-purchases/)
-
-**Paywall Optimization:**
-
-- **Superwall** - Paywall A/B testing and optimization - [React Native SDK](https://docs.superwall.com/docs/react-native)
-- **Adapty** - Mobile subscription analytics and paywalls - [Expo Integration](https://docs.adapty.io/docs/expo)
-
-## I want to use a custom domain - is that possible?
-
-For web deployments, you can use custom domains with:
-
-- **EAS Hosting** - Custom domains available on paid plans
-- **Netlify** - Free custom domain support
-- **Vercel** - Custom domains with automatic SSL
-
-For mobile apps, you'll configure your app's deep linking scheme in `app.json`.
-
-## Troubleshooting
-
-### **App not loading on device?**
-
-1. Make sure your phone and computer are on the same WiFi network
-2. Try using tunnel mode: `bun start -- --tunnel`
-3. Check if your firewall is blocking the connection
-
-### **Build failing?**
-
-1. Clear your cache: `bunx expo start --clear`
-2. Delete `node_modules` and reinstall: `rm -rf node_modules && bun install`
-3. Check [Expo's troubleshooting guide](https://docs.expo.dev/troubleshooting/build-errors/)
-
-### **Need help with native features?**
-
-- Check [Expo's documentation](https://docs.expo.dev/) for native APIs
-- Browse [React Native's documentation](https://reactnative.dev/docs/getting-started) for core components
-- Visit [Rork's FAQ](https://rork.com/faq) for platform-specific questions
-
-## About Rork
-
-Rork builds fully native mobile apps using React Native and Expo - the same technology stack used by Discord, Shopify, Coinbase, Instagram, and nearly 30% of the top 100 apps on the App Store.
-
-Your Rork app is production-ready and can be published to both the App Store and Google Play Store. You can also export your app to run on the web, making it truly cross-platform.
+- [`docs/README.md`](docs/README.md) — external API documentation
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — original architecture notes (describes the tRPC/Supabase path)
+- [`SUPABASE_SETUP.md`](SUPABASE_SETUP.md), [`ENV_SETUP.md`](ENV_SETUP.md) — setup notes for the alternative backend
